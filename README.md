@@ -42,7 +42,7 @@ Only ingest files that you are authorized to process and that contain public or 
 5. Test with a small, non-sensitive CSV before using any larger file.
 
 ## Known limitations
-- ZIP extraction is disabled.
+- ZIP extraction is enabled for supported text formats with strict entry-count, expansion-size, path, and record limits.
 - The current Render Free deployment is not suitable for durable multi-GB storage or production-scale indexing.
 - Existing historical group messages are not backfilled automatically; the bot only processes new document updates it receives.
 
