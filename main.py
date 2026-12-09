@@ -45,6 +45,10 @@ async def init_db():
           row_no BIGINT, content TEXT NOT NULL, search_text TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple',content)) STORED);
         CREATE INDEX IF NOT EXISTS records_search_idx ON records USING GIN(search_text);
         CREATE INDEX IF NOT EXISTS records_file_idx ON records(file_id);
+        CREATE TABLE IF NOT EXISTS search_audit(
+          id BIGSERIAL PRIMARY KEY, chat_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(), result_count INTEGER);
+        CREATE INDEX IF NOT EXISTS search_audit_user_time_idx ON search_audit(user_id, created_at DESC);
         """)
 
 def allowed_chat(update: Update):
@@ -152,14 +156,36 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = " ".join(context.args).strip()
     if len(q) < 2:
         await update.message.reply_text("Use: /search your search words"); return
+
+    user_id = update.effective_user.id
+    chat = update.effective_chat.id
+    # Allow at most 5 searches per user in a rolling 10-minute window.
+    # Keep audit metadata only; never persist the submitted search text.
     async with pool.acquire() as c:
+        async with c.transaction():
+            await c.execute("SELECT pg_advisory_xact_lock($1)", int(user_id))
+            await c.execute("DELETE FROM search_audit WHERE created_at < now() - interval '30 days'")
+            recent = await c.fetchval(
+                "SELECT count(*) FROM search_audit WHERE user_id=$1 AND created_at >= now() - interval '10 minutes'",
+                user_id
+            )
+            if recent >= 5:
+                await update.message.reply_text("Search limit reached: maximum 5 searches per 10 minutes. Please try again later.")
+                return
+            audit_id = await c.fetchval(
+                "INSERT INTO search_audit(chat_id,user_id) VALUES($1,$2) RETURNING id",
+                chat, user_id
+            )
+
         rows = await c.fetch("""SELECT f.file_name,r.row_no,left(r.content,900) snippet
           FROM records r JOIN ingested_files f ON f.id=r.file_id
           WHERE r.search_text @@ plainto_tsquery('simple',$1)
           ORDER BY ts_rank(r.search_text,plainto_tsquery('simple',$1)) DESC LIMIT 8""", q)
+        await c.execute("UPDATE search_audit SET result_count=$1 WHERE id=$2", len(rows), audit_id)
+
     if not rows:
         await update.message.reply_text("No matches found. Try different keywords."); return
-    await update.message.reply_text("\n\n".join(f"File: {r['file_name']} · row {r['row_no']}\n{r['snippet']}" for r in rows)[:3900])
+    await update.message.reply_text("\\n\\n".join(f"File: {r['file_name']} · row {r['row_no']}\\n{r['snippet']}" for r in rows)[:3900])
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
