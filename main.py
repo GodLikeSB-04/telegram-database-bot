@@ -60,17 +60,17 @@ def allowed(update: Update):
             and update.effective_user and update.effective_user.id in ALLOWED_USER_IDS)
 
 async def chat_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(f"Chat ID: {update.effective_chat.id}. Add this ID to ALLOWED_CHAT_IDS in Render to authorize this chat.")
+    await update.effective_message.reply_text(f"Chat ID: {update.effective_chat.id}. Add this ID to ALLOWED_CHAT_IDS in Render to authorize this chat.")
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
-        await update.message.reply_text("This chat is not authorized. Ask the bot owner to allowlist this chat. Use /id to display its chat ID."); return
-    await update.message.reply_text("Database bot online. Group documents are detected automatically when the bot can see group messages. Use /search your query to search indexed records.")
+        await update.effective_message.reply_text("This chat is not authorized. Ask the bot owner to allowlist this chat. Use /id to display its chat ID."); return
+    await update.effective_message.reply_text("Database bot online. Group documents are detected automatically when the bot can see group messages. Use /search your query to search indexed records.")
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
-        await update.message.reply_text("This chat is not authorized."); return
-    await update.message.reply_text(
+        await update.effective_message.reply_text("This chat is not authorized."); return
+    await update.effective_message.reply_text(
         "/start — status\n/search words — search indexed records\n/status — ingestion totals\n"
         "/files [page] — browse saved file catalogue\n/file ID — view saved file details and indexed row count\n"
         "Group files are detected automatically when the bot can see group messages. "
@@ -80,21 +80,21 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
-        await update.message.reply_text("This chat is not authorized."); return
+        await update.effective_message.reply_text("This chat is not authorized."); return
     async with pool.acquire() as c:
         row = await c.fetchrow("SELECT count(*) files,coalesce(sum(bytes),0) bytes FROM ingested_files")
         count = await c.fetchval("SELECT count(*) FROM records")
-    await update.message.reply_text(f"Stored files: {row['files']}\nStored bytes: {row['bytes']:,}\nIndexed records: {count:,}")
+    await update.effective_message.reply_text(f"Stored files: {row['files']}\nStored bytes: {row['bytes']:,}\nIndexed records: {count:,}")
 
 async def files_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
-        await update.message.reply_text("This chat is not authorized."); return
+        await update.effective_message.reply_text("This chat is not authorized."); return
     page = 1
     if context.args:
         try:
             page = max(1, min(int(context.args[0]), 100000))
         except ValueError:
-            await update.message.reply_text("Use: /files or /files 2"); return
+            await update.effective_message.reply_text("Use: /files or /files 2"); return
     page_size = 8
     offset = (page - 1) * page_size
     async with pool.acquire() as c:
@@ -107,7 +107,7 @@ async def files_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             LIMIT $1 OFFSET $2
         """, page_size, offset)
     if not rows:
-        await update.message.reply_text("No saved files on this page. Use /files to see the catalogue.")
+        await update.effective_message.reply_text("No saved files on this page. Use /files to see the catalogue.")
         return
     lines = [f"Saved files — page {page} · total {total}"]
     for row in rows:
@@ -120,13 +120,13 @@ async def files_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     if offset + len(rows) < total:
         lines.append(f"\nNext page: /files {page + 1}")
-    await update.message.reply_text("\n".join(lines)[:3900])
+    await update.effective_message.reply_text("\n".join(lines)[:3900])
 
 async def file_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
-        await update.message.reply_text("This chat is not authorized."); return
+        await update.effective_message.reply_text("This chat is not authorized."); return
     if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("Use: /file FILE_ID (get IDs from /files)")
+        await update.effective_message.reply_text("Use: /file FILE_ID (get IDs from /files)")
         return
     file_id = int(context.args[0])
     async with pool.acquire() as c:
@@ -139,9 +139,9 @@ async def file_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             GROUP BY f.id
         """, file_id)
     if not row:
-        await update.message.reply_text("No saved file found with that ID.")
+        await update.effective_message.reply_text("No saved file found with that ID.")
         return
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"Saved file #{row['id']}\n"
         f"Name: {row['file_name']}\n"
         f"Size: {row['bytes']:,} bytes\n"
@@ -165,16 +165,16 @@ def schedule_search_cleanup(context: ContextTypes.DEFAULT_TYPE, message):
         )
 
 async def search_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
-    message = await update.message.reply_text(text)
+    message = await update.effective_message.reply_text(text)
     schedule_search_cleanup(context, message)
     return message
 
 async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
-        await update.message.reply_text("This chat is not authorized."); return
+        await update.effective_message.reply_text("This chat is not authorized."); return
 
     # Expire the user's /search command and all bot replies after 120 seconds.
-    schedule_search_cleanup(context, update.message)
+    schedule_search_cleanup(context, update.effective_message)
     q = " ".join(context.args).strip()
     if len(q) < 2:
         await search_reply(update, context, "Use: /search your search words"); return
@@ -256,7 +256,7 @@ async def index_path(path: Path, original_name: str, update: Update):
         path.unlink(missing_ok=True)
     async with pool.acquire() as c:
         if await c.fetchval("SELECT id FROM ingested_files WHERE sha256=$1", digest):
-            await update.message.reply_text("This exact file was already ingested (duplicate detected)."); return
+            await update.effective_message.reply_text("This exact file was already ingested (duplicate detected)."); return
         fid = await c.fetchval("""INSERT INTO ingested_files(file_name,sha256,stored_path,bytes,source_chat,source_user)
           VALUES($1,$2,$3,$4,$5,$6) RETURNING id""", original_name, digest, str(target), target.stat().st_size,
           update.effective_chat.id, update.effective_user.id if update.effective_user else None)
@@ -268,16 +268,16 @@ async def index_path(path: Path, original_name: str, update: Update):
                 batch = []
         if batch:
             await c.executemany("INSERT INTO records(file_id,row_no,content) VALUES($1,$2,$3)", batch)
-    await update.message.reply_text(f"Saved and indexed: {original_name}\nSize: {target.stat().st_size:,} bytes\nSHA-256: {digest[:16]}…\nFile ID: {fid}")
+    await update.effective_message.reply_text(f"Saved and indexed: {original_name}\nSize: {target.stat().st_size:,} bytes\nSHA-256: {digest[:16]}…\nFile ID: {fid}")
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed_chat(update):
         return
-    doc = update.message.document
+    doc = update.effective_message.document
     if not doc:
         return
     if doc.file_size and doc.file_size > MAX_DOWNLOAD:
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"File is larger than this bot's configured {MAX_DOWNLOAD_MB} MB cap. "
             "For multi-GB files, configure a self-hosted Local Telegram Bot API Server and persistent storage first."
         )
@@ -285,8 +285,8 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     name = Path(doc.file_name or "upload.bin").name
     suffix = Path(name).suffix.lower()
     if suffix not in {".csv", ".tsv", ".json", ".jsonl", ".txt"}:
-        await update.message.reply_text("Supported formats: CSV, TSV, JSON, JSONL, TXT. ZIP extraction is disabled."); return
-    await update.message.reply_text(f"Received {name}. Downloading and indexing…")
+        await update.effective_message.reply_text("Supported formats: CSV, TSV, JSON, JSONL, TXT. ZIP extraction is disabled."); return
+    await update.effective_message.reply_text(f"Received {name}. Downloading and indexing…")
     f = await doc.get_file()
     with tempfile.NamedTemporaryFile(dir=DATA_DIR, delete=False) as tmp:
         temp = Path(tmp.name)
@@ -297,7 +297,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         temp.unlink(missing_ok=True)
         log.exception("ingestion failed")
-        await update.message.reply_text(f"Ingestion failed: {type(e).__name__}. Check service logs.")
+        await update.effective_message.reply_text(f"Ingestion failed: {type(e).__name__}. Check service logs.")
     finally:
         temp.unlink(missing_ok=True)
 
@@ -317,7 +317,7 @@ async def startup():
     await tg.start()
     webhook_base = os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL")
     if webhook_base:
-        await tg.bot.set_webhook(webhook_base.rstrip("/") + "/telegram/webhook", secret_token=WEBHOOK_SECRET or None)
+        await tg.bot.set_webhook(webhook_base.rstrip("/") + "/telegram/webhook", secret_token=WEBHOOK_SECRET or None, allowed_updates=["message", "channel_post"])
 
 @app.on_event("shutdown")
 async def shutdown():
