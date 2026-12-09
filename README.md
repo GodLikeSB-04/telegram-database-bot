@@ -3,6 +3,8 @@
 Telegram group document ingestion and search bot.
 
 ## Current behavior
+- `/files [page]` browses the saved-file catalogue with file size, ingestion status, and indexed row count.
+- `/file ID` shows metadata and indexed row count for one saved file; it does not expose raw record contents.
 - Detects new documents posted in the explicitly allowlisted Telegram group.
 - Restricts search/status commands to explicitly allowlisted user IDs.
 - Supports CSV, TSV, JSON, JSONL, and TXT.
@@ -28,6 +30,8 @@ The current Render service is on the Free plan and uses ephemeral filesystem sto
 For real multi-GB ingestion, deploy the Local Bot API Server with a compatible shared file path, use persistent or object storage with enough free space, and size PostgreSQL for the extracted/indexed records. A single 2–3 GB source file can create a much larger database index. A durable background queue/worker and backup policy are also required before production use.
 
 ## Data safety
+The catalogue is metadata-only. Alignment features must be limited to file/schema normalization, dataset-level summaries, and duplicate-file detection; do not build identity graphs or match private individuals using phone numbers, addresses, credentials, or other personal identifiers.
+
 Only ingest files that you are authorized to process and that contain public or otherwise non-sensitive data. Do not use this bot to build searchable dossiers of private individuals, leaked personal records, credentials, or other sensitive information. Keep the source group access-controlled and restrict bot commands.
 
 ## Deploy
