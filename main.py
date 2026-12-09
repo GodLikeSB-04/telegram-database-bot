@@ -75,7 +75,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/files [page] — browse saved file catalogue\n/file ID — view saved file details and indexed row count\n"
         "Group files are detected automatically when the bot can see group messages. "
         "Authorized admins can request a secondary bot with /clone (owner approval required). "
-        "Owner commands: /pending_clones, /approve_clone ID, /reject_clone ID, /clones, /revoke_clone ID. "
+        "Owner commands: /pending_clones, /approve_clone ID, /reject_clone ID, /clones, /revoke_clone ID, /clone_allow_file ID, /clone_block_file ID. "
         f"Configured download cap: {MAX_DOWNLOAD_MB} MB. Files above Telegram's hosted Bot API limit need a Local Bot API Server. "
         "Supported: CSV, TSV, JSON, JSONL, TXT, ZIP (safe text-file extraction). ZIP limits: 50 entries, 100 MB total extracted, 25 MB per file; nested archives are skipped."
     )
