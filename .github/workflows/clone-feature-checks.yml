@@ -15,4 +15,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: python -m compileall -q main.py clone_manager.py
+      - run: python -m compileall -q main.py clone_manager.py tests
+      - run: python -m unittest discover -s tests -v
