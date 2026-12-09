@@ -39,9 +39,12 @@ async def init_db():
         CREATE INDEX IF NOT EXISTS records_file_idx ON records(file_id);
         """)
 
+def allowed_chat(update:Update):
+    return bool(ALLOWED_CHAT_IDS) and update.effective_chat and update.effective_chat.id in ALLOWED_CHAT_IDS
+
 def allowed(update:Update):
-    return (bool(ALLOWED_CHAT_IDS) and bool(ALLOWED_USER_IDS)
-            and update.effective_chat and update.effective_chat.id in ALLOWED_CHAT_IDS
+    # Commands/search remain restricted to explicitly approved user accounts.
+    return (allowed_chat(update) and bool(ALLOWED_USER_IDS)
             and update.effective_user and update.effective_user.id in ALLOWED_USER_IDS)
 
 async def chat_id(update:Update, context:ContextTypes.DEFAULT_TYPE):
@@ -55,7 +58,7 @@ async def start(update:Update, context:ContextTypes.DEFAULT_TYPE):
 async def help_cmd(update:Update, context:ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
         await update.message.reply_text("This chat is not authorized."); return
-    await update.message.reply_text("/start — status\n/search words — search indexed records\n/status — ingestion totals\nSupported files: CSV, TSV, JSON, JSONL, TXT. Current Telegram download cap: 19 MB.")
+    await update.message.reply_text("/start — status\n/search words — search indexed records\n/status — ingestion totals\nGroup files are detected automatically when the bot can see group messages. Supported: CSV, TSV, JSON, JSONL, TXT. Current download cap: 19 MB.")
 
 async def status(update:Update, context:ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
@@ -120,8 +123,10 @@ async def index_path(path:Path, original_name:str, update:Update):
     await update.message.reply_text(f"Saved and indexed: {original_name}\nSHA-256: {digest[:16]}…\nFile ID: {fid}")
 
 async def handle_document(update:Update, context:ContextTypes.DEFAULT_TYPE):
-    if not allowed(update):
-        await update.message.reply_text("This chat is not authorized."); return
+    # Automatically ingest documents posted by any member in the allowlisted group.
+    # Search/admin commands remain restricted by allowed().
+    if not allowed_chat(update):
+        return
     doc=update.message.document
     if not doc: return
     if doc.file_size and doc.file_size>MAX_DOWNLOAD:
