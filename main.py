@@ -406,7 +406,8 @@ async def startup():
         CREATE INDEX IF NOT EXISTS clone_bots_status_idx ON clone_bots(status);
         CREATE UNIQUE INDEX IF NOT EXISTS clone_bots_unique_live_username_idx
           ON clone_bots(lower(username)) WHERE status IN ('pending','active');
-        ALTER TABLE ingested_files ADD COLUMN IF NOT EXISTS clone_public BOOLEAN NOT NULL DEFAULT FALSE;\n        ALTER TABLE ingested_files ADD COLUMN IF NOT EXISTS clone_reviewed BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE ingested_files ADD COLUMN IF NOT EXISTS clone_public BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE ingested_files ADD COLUMN IF NOT EXISTS clone_reviewed BOOLEAN NOT NULL DEFAULT FALSE;
         """)
     from clone_manager import register_clone_handlers, restore_active_clones
     webhook_base = os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or ""
