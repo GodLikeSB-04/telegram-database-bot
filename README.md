@@ -1,27 +1,43 @@
 # Telegram Database Bot
 
-Telegram bot + FastAPI webhook + PostgreSQL full-text search MVP.
+Telegram group document ingestion and search bot.
 
-## Included
-- Telegram commands: /start, /help, /status, /search
-- Ingest CSV, TSV, JSON, JSONL and TXT documents sent to the bot
-- SHA-256 duplicate detection and file metadata
-- PostgreSQL full-text search index
-- Webhook secret validation, health endpoint, Docker and Render Blueprint
+## Current behavior
+- Detects new documents posted in the explicitly allowlisted Telegram group.
+- Restricts search/status commands to explicitly allowlisted user IDs.
+- Supports CSV, TSV, JSON, JSONL, and TXT.
+- Computes SHA-256 in bounded chunks (does not read multi-GB files into RAM).
+- Streams CSV, TSV, JSONL, TXT, and top-level JSON arrays during indexing.
+- Stores file metadata and searchable record rows in PostgreSQL.
 
-## Critical limitations
-This is an initial MVP, NOT a production-ready 100 GB database pipeline.
-- Standard Telegram Bot API file downloads are limited to 20 MB; this app caps downloads at 19 MB. Larger files need a separately hosted local Telegram Bot API server or independent resumable upload/storage workflow.
-- Render free services have ephemeral storage. This Blueprint uses /tmp and is for a smoke test only. Do not use it as permanent source-file storage.
-- Free PostgreSQL is not suitable for a 100 GB dataset. Production needs paid persistent object storage (S3-compatible), appropriately sized PostgreSQL, backups, worker/queue, resumable uploads and load tests.
-- ZIP extraction is intentionally disabled to avoid unsafe archive extraction and uncontrolled disk use.
-- Ingest only data you are authorized to process. Keep the Telegram group private. Never commit bot tokens.
+## Large-file support: configuration is required
+The code now supports configurable Telegram Bot API endpoints and a configurable download cap. It does **not** mean multi-GB downloads work on the current Render Free deployment.
+
+Telegram's hosted Bot API allows bot downloads up to 20 MB. To download larger files, Telegram documents the self-hosted Local Bot API Server mode. In that mode, file downloads have no documented size cap, but the local server and bot process must be deployed so the bot can access the downloaded file path.
+
+Set these environment variables only after the Local Bot API Server is deployed and reachable:
+- `TELEGRAM_API_BASE_URL`: Local Bot API endpoint ending in `/bot`.
+- `TELEGRAM_FILE_BASE_URL`: Local Bot API file endpoint ending in `/file/bot`.
+- `MAX_TELEGRAM_DOWNLOAD_MB`: Set to a deliberate limit (for example, 4096) after verifying available disk space.
+
+If these custom endpoint variables are absent, the bot uses Telegram's hosted Bot API and the default 19 MB application cap.
+
+## Storage and hosting warning
+The current Render service is on the Free plan and uses ephemeral filesystem storage. Files written to `DATA_DIR` can disappear on restart, redeploy, or spin-down. Render Free web services do not support persistent disks. Do not treat the current deployment as durable storage for large files.
+
+For real multi-GB ingestion, deploy the Local Bot API Server with a compatible shared file path, use persistent or object storage with enough free space, and size PostgreSQL for the extracted/indexed records. A single 2–3 GB source file can create a much larger database index. A durable background queue/worker and backup policy are also required before production use.
+
+## Data safety
+Only ingest files that you are authorized to process and that contain public or otherwise non-sensitive data. Do not use this bot to build searchable dossiers of private individuals, leaked personal records, credentials, or other sensitive information. Keep the source group access-controlled and restrict bot commands.
 
 ## Deploy
-1. Create a Render Blueprint from this repository and review the plan.
-2. Set TELEGRAM_BOT_TOKEN from BotFather as a secret environment variable.
-3. After deployment, set WEBHOOK_URL to the deployed service URL and redeploy.
-4. Add the bot to the intended Telegram group. Test /start, /status, then send a small CSV.
+1. Connect this repository to Render.
+2. Set `TELEGRAM_BOT_TOKEN`, `ALLOWED_CHAT_IDS`, `ALLOWED_USER_IDS`, and `DATABASE_URL` as environment variables.
+3. Keep `MAX_TELEGRAM_DOWNLOAD_MB=19` until the Local Bot API Server and durable storage are actually configured.
+4. Add the bot to the approved group and make sure it can receive document messages.
+5. Test with a small, non-sensitive CSV before using any larger file.
 
-## 100 GB production milestone
-Choose S3-compatible object storage, provision persistent storage and PostgreSQL sized for the dataset, build resumable chunk uploads and a background indexing worker, add format-specific parsers, access control/retention policy, backups, and load tests. This MVP does not claim 100 GB ingestion.
+## Known limitations
+- ZIP extraction is disabled.
+- The current Render Free deployment is not suitable for durable multi-GB storage or production-scale indexing.
+- Existing historical group messages are not backfilled automatically; the bot only processes new document updates it receives.
