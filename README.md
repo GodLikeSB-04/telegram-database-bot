@@ -77,6 +77,10 @@ decrypted and the clones cannot be restored. Do not rotate it without a planned 
 - Owner: `/reject_clone ID` to reject a pending request.
 - Owner: `/clones` to list clone records.
 - Owner: `/revoke_clone ID` to revoke an active clone.
+- Owner: `/clone_allow_file ID` to expose a reviewed, authorized, public/non-sensitive file to clone search.
+- Owner: `/clone_block_file ID` to remove a file from clone search.
+
+**Clone search is deny-by-default:** every existing and newly ingested file is hidden from clones unless the owner explicitly approves its file ID. Only approve files you are authorized to share and have verified contain public, non-sensitive data. This does not change the primary bot's existing search behavior.
 
 Token messages are deleted where Telegram permits and are never intentionally logged or
 echoed. Telegram deletion is best-effort, so use a private chat and avoid forwarding tokens.
