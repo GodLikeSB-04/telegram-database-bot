@@ -9,7 +9,10 @@ import asyncpg
 logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"))
 log=logging.getLogger("dbot")
 TOKEN=os.environ["TELEGRAM_BOT_TOKEN"]
-WEBHOOK_SECRET=os.environ.get("WEBHOOK_SECRET","")
+WEBHOOK_SECRET_RAW=os.environ.get("WEBHOOK_SECRET","")
+# Telegram accepts only A-Z, a-z, 0-9, underscore and hyphen in webhook secrets.
+# Hashing the Render-generated value guarantees a valid, fixed-length secret.
+WEBHOOK_SECRET=hashlib.sha256(WEBHOOK_SECRET_RAW.encode("utf-8")).hexdigest() if WEBHOOK_SECRET_RAW else ""
 DATABASE_URL=os.environ["DATABASE_URL"]
 DATA_DIR=Path(os.getenv("DATA_DIR","/var/data"))
 DATA_DIR.mkdir(parents=True,exist_ok=True)
