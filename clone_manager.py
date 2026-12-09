@@ -108,8 +108,8 @@ async def capture_clone_token(update: Update, context: ContextTypes.DEFAULT_TYPE
         encrypted = _encrypt(token)
         async with context.application.bot_data["clone_pool"].acquire() as conn:
             existing = await conn.fetchval(
-                "SELECT id FROM clone_bots WHERE token_ciphertext=$1 AND status IN ('pending','active')",
-                encrypted,
+                "SELECT id FROM clone_bots WHERE lower(username)=lower($1) AND status IN ('pending','active')",
+                username,
             )
             if existing:
                 await context.bot.send_message(update.effective_chat.id, f"That bot is already registered (request ID {existing}).")
@@ -247,7 +247,11 @@ async def activate_clone(clone_id: int, username: str, token: str, pool: Any, we
     instance = _build_clone(token, pool, set(), set())
     await instance.initialize()
     await instance.start()
-    secret = secrets.token_urlsafe(32)
+    async with pool.acquire() as conn:
+        stored = await conn.fetchval("SELECT token_ciphertext FROM clone_bots WHERE id=$1", clone_id)
+    if not stored:
+        raise RuntimeError("Clone request record is missing.")
+    secret = _secret_for(stored)
     try:
         await instance.bot.set_webhook(
             f"{webhook_base.rstrip('/')}/telegram/clones/{clone_id}/webhook",
@@ -270,19 +274,22 @@ async def activate_clone(clone_id: int, username: str, token: str, pool: Any, we
 
 async def restore_active_clones(pool: Any, webhook_base: str, admin_ids: set[int], owner_ids: set[int]) -> None:
     async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT id,username,token_ciphertext FROM clone_bots WHERE status='active' ORDER BY id")
+        rows = await conn.fetch("SELECT id,username,token_ciphertext,secret_ciphertext FROM clone_bots WHERE status='active' ORDER BY id")
     for row in rows:
         try:
             token = _decrypt(row["token_ciphertext"])
             instance = _build_clone(token, pool, admin_ids, owner_ids)
             await instance.initialize()
             await instance.start()
-            secret = _secret_for(row["token_ciphertext"])
+            secret = _decrypt(row["secret_ciphertext"]) if row["secret_ciphertext"] else _secret_for(row["token_ciphertext"])
             await instance.bot.set_webhook(
                 f"{webhook_base.rstrip('/')}/telegram/clones/{row['id']}/webhook",
                 secret_token=secret,
                 allowed_updates=["message"],
             )
+            if not row["secret_ciphertext"]:
+                async with pool.acquire() as conn:
+                    await conn.execute("UPDATE clone_bots SET secret_ciphertext=$2 WHERE id=$1", row["id"], _encrypt(secret))
             _RUNTIME[row["id"]] = instance
         except Exception as exc:
             log.error("Could not restore clone id=%s: %s", row["id"], type(exc).__name__)
