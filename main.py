@@ -1,4 +1,4 @@
-import os, json, logging, hashlib, tempfile, csv
+import os, json, logging, hashlib, tempfile, csv, asyncio
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
@@ -151,17 +151,36 @@ async def file_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"SHA-256: {row['sha256'][:20]}…"
     )
 
+async def delete_message_later(bot, chat_id: int, message_id: int):
+    await asyncio.sleep(120)
+    try:
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception as exc:
+        log.info("Timed search-message cleanup could not delete message %s: %s", message_id, type(exc).__name__)
+
+def schedule_search_cleanup(context: ContextTypes.DEFAULT_TYPE, message):
+    if message:
+        context.application.create_task(
+            delete_message_later(context.bot, message.chat_id, message.message_id)
+        )
+
+async def search_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
+    message = await update.message.reply_text(text)
+    schedule_search_cleanup(context, message)
+    return message
+
 async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
         await update.message.reply_text("This chat is not authorized."); return
+
+    # Expire the user's /search command and all bot replies after 120 seconds.
+    schedule_search_cleanup(context, update.message)
     q = " ".join(context.args).strip()
     if len(q) < 2:
-        await update.message.reply_text("Use: /search your search words"); return
+        await search_reply(update, context, "Use: /search your search words"); return
 
     user_id = update.effective_user.id
     chat = update.effective_chat.id
-    # Allow at most 5 searches per user in a rolling 10-minute window.
-    # Keep audit metadata only; never persist the submitted search text.
     async with pool.acquire() as c:
         async with c.transaction():
             await c.execute("SELECT pg_advisory_xact_lock($1)", int(user_id))
@@ -172,7 +191,7 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     user_id
                 )
                 if recent >= 5:
-                    await update.message.reply_text("Search limit reached: maximum 5 searches per 10 minutes. Please try again later.")
+                    await search_reply(update, context, "Search limit reached: maximum 5 searches per 10 minutes. Please try again later.")
                     return
             audit_id = await c.fetchval(
                 "INSERT INTO search_audit(chat_id,user_id) VALUES($1,$2) RETURNING id",
@@ -186,8 +205,8 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await c.execute("UPDATE search_audit SET result_count=$1 WHERE id=$2", len(rows), audit_id)
 
     if not rows:
-        await update.message.reply_text("No matches found. Try different keywords."); return
-    await update.message.reply_text("\n\n".join(f"File: {r['file_name']} · row {r['row_no']}\n{r['snippet']}" for r in rows)[:3900])
+        await search_reply(update, context, "No matches found. Try different keywords."); return
+    await search_reply(update, context, "\\n\\n".join(f"File: {r['file_name']} · row {r['row_no']}\\n{r['snippet']}" for r in rows)[:3900])
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
