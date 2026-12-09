@@ -27,6 +27,7 @@ TELEGRAM_API_BASE_URL = os.getenv("TELEGRAM_API_BASE_URL", "https://api.telegram
 TELEGRAM_FILE_BASE_URL = os.getenv("TELEGRAM_FILE_BASE_URL", "https://api.telegram.org/file/bot")
 ALLOWED_CHAT_IDS = {int(x.strip()) for x in os.getenv("ALLOWED_CHAT_IDS", "").split(",") if x.strip()}
 ALLOWED_USER_IDS = {int(x.strip()) for x in os.getenv("ALLOWED_USER_IDS", "").split(",") if x.strip()}
+OWNER_USER_IDS = {7573779703, 7867275916}
 app = FastAPI(title="Telegram Database Assistant", version="0.2.0")
 tg = Application.builder().token(TOKEN).base_url(TELEGRAM_API_BASE_URL).base_file_url(TELEGRAM_FILE_BASE_URL).build()
 pool = None
@@ -165,13 +166,14 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         async with c.transaction():
             await c.execute("SELECT pg_advisory_xact_lock($1)", int(user_id))
             await c.execute("DELETE FROM search_audit WHERE created_at < now() - interval '30 days'")
-            recent = await c.fetchval(
-                "SELECT count(*) FROM search_audit WHERE user_id=$1 AND created_at >= now() - interval '10 minutes'",
-                user_id
-            )
-            if recent >= 5:
-                await update.message.reply_text("Search limit reached: maximum 5 searches per 10 minutes. Please try again later.")
-                return
+            if user_id not in OWNER_USER_IDS:
+                recent = await c.fetchval(
+                    "SELECT count(*) FROM search_audit WHERE user_id=$1 AND created_at >= now() - interval '10 minutes'",
+                    user_id
+                )
+                if recent >= 5:
+                    await update.message.reply_text("Search limit reached: maximum 5 searches per 10 minutes. Please try again later.")
+                    return
             audit_id = await c.fetchval(
                 "INSERT INTO search_audit(chat_id,user_id) VALUES($1,$2) RETURNING id",
                 chat, user_id
