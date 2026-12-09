@@ -332,6 +332,35 @@ async def clone_review_file(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     )
 
 
+async def clone_review_bulk(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner attests that each explicitly listed file was manually reviewed."""
+    if not _is_owner(update, context.application.bot_data["clone_owner_ids"]):
+        return
+    if not context.args or len(context.args) > 10 or any(not arg.isdigit() for arg in context.args):
+        await update.effective_message.reply_text(
+            "Use /clone_review_bulk ID1 ID2 ... (maximum 10 IDs). "
+            "Only include files you personally checked and verified contain no personal, "
+            "credential, account, or other private data. This marks them reviewed; it does not publish them."
+        )
+        return
+    file_ids = list(dict.fromkeys(int(arg) for arg in context.args))
+    async with context.application.bot_data["clone_pool"].acquire() as conn:
+        rows = await conn.fetch(
+            "UPDATE ingested_files SET clone_reviewed=TRUE WHERE id=ANY($1::bigint[]) RETURNING id",
+            file_ids,
+        )
+    reviewed = sorted(row["id"] for row in rows)
+    missing = sorted(set(file_ids) - set(reviewed))
+    parts = []
+    if reviewed:
+        parts.append(f"Marked reviewed: {', '.join(map(str, reviewed))}")
+    if missing:
+        parts.append(f"Not found: {', '.join(map(str, missing))}")
+    if reviewed:
+        parts.append("These files are NOT public yet. Use /clone_allow_bulk N only after confirming they are safe to share.")
+    await update.effective_message.reply_text("\\n".join(parts) if parts else "No matching files found.")
+
+
 async def clone_allow_bulk(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Approve up to N owner-reviewed files, never unreviewed files."""
     if not _is_owner(update, context.application.bot_data["clone_owner_ids"]):
@@ -517,6 +546,7 @@ def register_clone_handlers(application: Application, pool: Any, admin_ids: set[
     application.add_handler(CommandHandler("clones", list_clones))
     application.add_handler(CommandHandler("revoke_clone", revoke_clone))
     application.add_handler(CommandHandler("clone_review_file", clone_review_file))
+    application.add_handler(CommandHandler("clone_review_bulk", clone_review_bulk))
     application.add_handler(CommandHandler("clone_allow_bulk", clone_allow_bulk))
     application.add_handler(CommandHandler("clone_allow_file", clone_allow_file))
     application.add_handler(CommandHandler("clone_block_file", clone_block_file))
