@@ -1,10 +1,23 @@
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet, InvalidToken
 
 import clone_manager
+
+
+class ClonePublicAccessTests(unittest.TestCase):
+    def test_dm_and_group_updates_are_publicly_usable(self):
+        dm = SimpleNamespace(effective_chat=SimpleNamespace(id=123), effective_user=SimpleNamespace(id=456), effective_message=object())
+        group = SimpleNamespace(effective_chat=SimpleNamespace(id=-100123), effective_user=SimpleNamespace(id=456), effective_message=object())
+        self.assertTrue(clone_manager._is_public_clone_request(dm))
+        self.assertTrue(clone_manager._is_public_clone_request(group))
+
+    def test_incomplete_update_is_rejected_without_allowlist_message(self):
+        self.assertFalse(clone_manager._is_public_clone_request(None))
+        self.assertFalse(clone_manager._is_public_clone_request(SimpleNamespace(effective_chat=None, effective_user=None, effective_message=None)))
 
 
 class CloneCryptoTests(unittest.TestCase):
