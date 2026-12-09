@@ -14,6 +14,7 @@ DATABASE_URL=os.environ["DATABASE_URL"]
 DATA_DIR=Path(os.getenv("DATA_DIR","/var/data"))
 DATA_DIR.mkdir(parents=True,exist_ok=True)
 MAX_DOWNLOAD=int(os.getenv("MAX_TELEGRAM_DOWNLOAD_MB","19"))*1024*1024
+ALLOWED_CHAT_IDS={int(x.strip()) for x in os.getenv("ALLOWED_CHAT_IDS","").split(",") if x.strip()}
 app=FastAPI(title="Telegram Database Assistant",version="0.1.0")
 tg=Application.builder().token(TOKEN).build()
 pool=None
@@ -34,19 +35,33 @@ async def init_db():
         CREATE INDEX IF NOT EXISTS records_file_idx ON records(file_id);
         """)
 
+def allowed(update:Update):
+    return bool(ALLOWED_CHAT_IDS) and update.effective_chat and update.effective_chat.id in ALLOWED_CHAT_IDS
+
+async def chat_id(update:Update, context:ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(f"Chat ID: {update.effective_chat.id}. Add this ID to ALLOWED_CHAT_IDS in Render to authorize this chat.")
+
 async def start(update:Update, context:ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        await update.message.reply_text("This chat is not authorized. Ask the bot owner to allowlist this chat. Use /id to display its chat ID."); return
     await update.message.reply_text("Database bot online. Send a supported file (CSV, TSV, JSON, JSONL, TXT). Use /search your query to search indexed records.")
 
 async def help_cmd(update:Update, context:ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        await update.message.reply_text("This chat is not authorized."); return
     await update.message.reply_text("/start — status\n/search words — search indexed records\n/status — ingestion totals\nSupported files: CSV, TSV, JSON, JSONL, TXT. Current Telegram download cap: 19 MB.")
 
 async def status(update:Update, context:ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        await update.message.reply_text("This chat is not authorized."); return
     async with pool.acquire() as c:
         row=await c.fetchrow("SELECT count(*) files,coalesce(sum(bytes),0) bytes FROM ingested_files")
         count=await c.fetchval("SELECT count(*) FROM records")
     await update.message.reply_text(f"Stored files: {row['files']}\nStored bytes: {row['bytes']:,}\nIndexed records: {count:,}")
 
 async def search_cmd(update:Update, context:ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        await update.message.reply_text("This chat is not authorized."); return
     q=" ".join(context.args).strip()
     if len(q)<2:
         await update.message.reply_text("Use: /search your search words"); return
@@ -99,6 +114,8 @@ async def index_path(path:Path, original_name:str, update:Update):
     await update.message.reply_text(f"Saved and indexed: {original_name}\nSHA-256: {digest[:16]}…\nFile ID: {fid}")
 
 async def handle_document(update:Update, context:ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        await update.message.reply_text("This chat is not authorized."); return
     doc=update.message.document
     if not doc: return
     if doc.file_size and doc.file_size>MAX_DOWNLOAD:
@@ -118,6 +135,7 @@ async def handle_document(update:Update, context:ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"Ingestion failed: {type(e).__name__}. Check service logs.")
     finally: temp.unlink(missing_ok=True)
 
+tg.add_handler(CommandHandler("id",chat_id))
 tg.add_handler(CommandHandler("start",start))
 tg.add_handler(CommandHandler("help",help_cmd))
 tg.add_handler(CommandHandler("status",status))
