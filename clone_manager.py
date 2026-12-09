@@ -325,9 +325,9 @@ async def activate_clone(
     if not webhook_base:
         raise RuntimeError("WEBHOOK_URL or RENDER_EXTERNAL_URL is not configured.")
     instance = _build_clone(token, pool, set(), set())
-    await instance.initialize()
-    await instance.start()
     try:
+        await instance.initialize()
+        await instance.start()
         async with pool.acquire() as conn:
             stored = await conn.fetchval("SELECT token_ciphertext FROM clone_bots WHERE id=$1 AND status='pending'", clone_id)
         if not stored:
@@ -357,9 +357,12 @@ async def activate_clone(
                    WHERE id=$1 AND status='active'""",
                 clone_id,
             )
-        if instance.running:
-            await instance.stop()
-        await instance.shutdown()
+        try:
+            if instance.running:
+                await instance.stop()
+            await instance.shutdown()
+        except Exception:
+            log.warning("Clone cleanup after activation failure also failed for id=%s", clone_id)
         raise
 
 
@@ -383,6 +386,14 @@ async def restore_active_clones(pool: Any, webhook_base: str, admin_ids: set[int
                     await conn.execute("UPDATE clone_bots SET secret_ciphertext=$2 WHERE id=$1", row["id"], _encrypt(secret))
             _RUNTIME[row["id"]] = instance
         except Exception as exc:
+            try:
+                if "instance" in locals() and instance.running:
+                    await instance.stop()
+                if "instance" in locals():
+                    await instance.shutdown()
+            except Exception:
+                pass
+            _RUNTIME.pop(row["id"], None)
             log.error("Could not restore clone id=%s: %s", row["id"], type(exc).__name__)
 
 
