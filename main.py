@@ -56,8 +56,53 @@ def allowed_chat(update: Update):
     return bool(ALLOWED_CHAT_IDS) and update.effective_chat and update.effective_chat.id in ALLOWED_CHAT_IDS
 
 def allowed(update: Update):
-    return (allowed_chat(update) and bool(ALLOWED_USER_IDS)
-            and update.effective_user and update.effective_user.id in ALLOWED_USER_IDS)
+    if not update.effective_user or update.effective_user.id not in ALLOWED_USER_IDS:
+        return False
+    if update.effective_chat and update.effective_chat.type == "private":
+        return True
+    return allowed_chat(update)
+
+def is_owner_private(update: Update):
+    return bool(update.effective_chat and update.effective_chat.type == "private"
+                and update.effective_user and update.effective_user.id in OWNER_USER_IDS)
+
+async def auth_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global ALLOWED_USER_IDS
+    if not is_owner_private(update):
+        return
+    if not context.args or not context.args[0].isdigit():
+        await update.effective_message.reply_text("Use: /auth_search TELEGRAM_USER_ID")
+        return
+    user_id = int(context.args[0])
+    if user_id in OWNER_USER_IDS:
+        await update.effective_message.reply_text("Owner already has search access.")
+        return
+    async with pool.acquire() as c:
+        await c.execute(
+            "INSERT INTO search_authorizations(user_id,granted_by) VALUES($1,$2) "
+            "ON CONFLICT(user_id) DO UPDATE SET granted_by=EXCLUDED.granted_by, granted_at=now()",
+            user_id, update.effective_user.id
+        )
+    ALLOWED_USER_IDS.add(user_id)
+    await update.effective_message.reply_text(
+        f"Search access granted to user {user_id}. In groups, the group must also be allowlisted."
+    )
+
+async def unauth_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global ALLOWED_USER_IDS
+    if not is_owner_private(update):
+        return
+    if not context.args or not context.args[0].isdigit():
+        await update.effective_message.reply_text("Use: /unauth_search TELEGRAM_USER_ID")
+        return
+    user_id = int(context.args[0])
+    if user_id in OWNER_USER_IDS:
+        await update.effective_message.reply_text("Owner access cannot be revoked with this command.")
+        return
+    async with pool.acquire() as c:
+        await c.execute("DELETE FROM search_authorizations WHERE user_id=$1", user_id)
+    ALLOWED_USER_IDS.discard(user_id)
+    await update.effective_message.reply_text(f"Search access revoked for user {user_id}.")
 
 async def chat_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(f"Chat ID: {update.effective_chat.id}. Add this ID to ALLOWED_CHAT_IDS in Render to authorize this chat.")
@@ -383,6 +428,8 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         temp.unlink(missing_ok=True)
 
 tg.add_handler(CommandHandler("id", chat_id))
+tg.add_handler(CommandHandler("auth_search", auth_search))
+tg.add_handler(CommandHandler("unauth_search", unauth_search))
 tg.add_handler(CommandHandler("start", start))
 tg.add_handler(CommandHandler("help", help_cmd))
 tg.add_handler(CommandHandler("status", status))
@@ -396,6 +443,10 @@ async def startup():
     await init_db()
     async with pool.acquire() as c:
         await c.execute("""
+        CREATE TABLE IF NOT EXISTS search_authorizations(
+          user_id BIGINT PRIMARY KEY, granted_by BIGINT NOT NULL,
+          granted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
         CREATE TABLE IF NOT EXISTS clone_bots(
           id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL,
           token_ciphertext TEXT NOT NULL, secret_ciphertext TEXT,
@@ -409,6 +460,9 @@ async def startup():
         ALTER TABLE ingested_files ADD COLUMN IF NOT EXISTS clone_public BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE ingested_files ADD COLUMN IF NOT EXISTS clone_reviewed BOOLEAN NOT NULL DEFAULT FALSE;
         """)
+    async with pool.acquire() as c:
+        authorized_rows = await c.fetch("SELECT user_id FROM search_authorizations")
+    ALLOWED_USER_IDS.update(int(row["user_id"]) for row in authorized_rows)
     from clone_manager import register_clone_handlers, restore_active_clones
     webhook_base = os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or ""
     register_clone_handlers(tg, pool, ALLOWED_USER_IDS | OWNER_USER_IDS, OWNER_USER_IDS, webhook_base)
