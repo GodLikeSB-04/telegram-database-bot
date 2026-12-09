@@ -309,6 +309,63 @@ async def clone_search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     )
 
 
+async def clone_review_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner attests that a dataset has been reviewed and is safe to share."""
+    if not _is_owner(update, context.application.bot_data["clone_owner_ids"]):
+        return
+    if not context.args or not context.args[0].isdigit():
+        await update.effective_message.reply_text(
+            "Use /clone_review_file ID only after you have personally checked that the file "
+            "contains no personal, credential, account, or other private data."
+        )
+        return
+    file_id = int(context.args[0])
+    async with context.application.bot_data["clone_pool"].acquire() as conn:
+        result = await conn.execute(
+            "UPDATE ingested_files SET clone_reviewed=TRUE WHERE id=$1",
+            file_id,
+        )
+    await update.effective_message.reply_text(
+        f"File #{file_id} marked as reviewed. It is NOT public yet; use /clone_allow_bulk N "
+        "to approve reviewed files in bulk."
+        if result.endswith("1") else "No file found with that ID."
+    )
+
+
+async def clone_allow_bulk(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Approve up to N owner-reviewed files, never unreviewed files."""
+    if not _is_owner(update, context.application.bot_data["clone_owner_ids"]):
+        return
+    if not context.args or not context.args[0].isdigit() or int(context.args[0]) < 1:
+        await update.effective_message.reply_text(
+            "Use /clone_allow_bulk N. This approves up to N files previously marked "
+            "with /clone_review_file; unreviewed files are never included."
+        )
+        return
+    limit = min(int(context.args[0]), 100)
+    async with context.application.bot_data["clone_pool"].acquire() as conn:
+        rows = await conn.fetch(
+            """WITH chosen AS (
+                 SELECT id FROM ingested_files
+                 WHERE clone_reviewed=TRUE AND clone_public=FALSE
+                 ORDER BY id ASC LIMIT $1
+               )
+               UPDATE ingested_files f SET clone_public=TRUE
+               FROM chosen WHERE f.id=chosen.id
+               RETURNING f.id""",
+            limit,
+        )
+    ids = [str(row["id"]) for row in rows]
+    if ids:
+        await update.effective_message.reply_text(
+            f"Approved {len(ids)} reviewed file(s): {', '.join(ids)}"
+        )
+    else:
+        await update.effective_message.reply_text(
+            "No reviewed, unapproved files available. Review files first with /clone_review_file ID."
+        )
+
+
 async def set_clone_file_visibility(update: Update, context: ContextTypes.DEFAULT_TYPE, visible: bool) -> None:
     if not _is_owner(update, context.application.bot_data["clone_owner_ids"]):
         return
@@ -459,6 +516,8 @@ def register_clone_handlers(application: Application, pool: Any, admin_ids: set[
     application.add_handler(CommandHandler("reject_clone", reject_clone))
     application.add_handler(CommandHandler("clones", list_clones))
     application.add_handler(CommandHandler("revoke_clone", revoke_clone))
+    application.add_handler(CommandHandler("clone_review_file", clone_review_file))
+    application.add_handler(CommandHandler("clone_allow_bulk", clone_allow_bulk))
     application.add_handler(CommandHandler("clone_allow_file", clone_allow_file))
     application.add_handler(CommandHandler("clone_block_file", clone_block_file))
     from telegram.ext import MessageHandler, filters
