@@ -42,6 +42,54 @@ Only ingest files that you are authorized to process and that contain public or 
 5. Test with a small, non-sensitive CSV before using any larger file.
 
 ## Known limitations
-- ZIP extraction is disabled.
+- ZIP extraction is enabled for supported text formats with strict entry-count, expansion-size, path, and record limits.
 - The current Render Free deployment is not suitable for durable multi-GB storage or production-scale indexing.
 - Existing historical group messages are not backfilled automatically; the bot only processes new document updates it receives.
+
+
+## Owner-approved bot clones
+
+The primary bot can accept clone requests from allowlisted admins in a **private chat**.
+A request is not activated until an owner approves it. Clones run as separate Telegram bot
+identities and share the same PostgreSQL index. Clone bots expose **search only**; ingestion
+and owner/admin management stay on the primary bot. Existing chat and user allowlists still
+apply to search.
+
+### Required secret
+
+Before using /clone, set `CLONE_TOKEN_ENCRYPTION_KEY` in the hosting service's environment.
+Generate a Fernet key in a trusted local Python environment:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Paste the generated value directly into the hosting provider's secret/environment-variable
+field. **Never put the key or a bot token in GitHub, source code, logs, or this chat.**
+Keep a secure backup of the key. If it is lost or changed, stored clone tokens cannot be
+decrypted and the clones cannot be restored. Do not rotate it without a planned re-encryption.
+
+### Telegram commands
+
+- Authorized admin, private chat: `/clone`, then send the new bot token as the next private message.
+- Owner: `/pending_clones` to inspect requests.
+- Owner: `/approve_clone ID` to activate a request.
+- Owner: `/reject_clone ID` to reject a pending request.
+- Owner: `/clones` to list clone records.
+- Owner: `/revoke_clone ID` to revoke an active clone.
+- Owner: `/clone_allow_file ID` to expose a reviewed, authorized, public/non-sensitive file to clone search.
+- Owner: `/clone_block_file ID` to remove a file from clone search.
+
+**Clone search is deny-by-default:** every existing and newly ingested file is hidden from clones unless the owner explicitly approves its file ID. Only approve files you are authorized to share and have verified contain public, non-sensitive data. This does not change the primary bot's existing search behavior.
+
+Token messages are deleted where Telegram permits and are never intentionally logged or
+echoed. Telegram deletion is best-effort, so use a private chat and avoid forwarding tokens.
+A clone request stores the token encrypted at rest with Fernet. The encryption key must remain
+stable across restarts. Clone webhook secrets are separately encrypted in PostgreSQL.
+
+### Deployment notes
+
+This feature is on the `feature/approved-bot-cloning` branch and is not live until merged and
+deployed. The first deployment creates the `clone_bots` table. The Render service must have a
+stable HTTPS webhook URL and the encryption key configured before admins can submit requests.
+No live environment variables or current bot webhook are changed by branch development.

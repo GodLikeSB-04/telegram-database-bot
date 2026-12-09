@@ -74,6 +74,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/start — status\n/search words — search indexed records\n/status — ingestion totals\n"
         "/files [page] — browse saved file catalogue\n/file ID — view saved file details and indexed row count\n"
         "Group files are detected automatically when the bot can see group messages. "
+        "Authorized admins can request a secondary bot with /clone (owner approval required). "
+        "Owner commands: /pending_clones, /approve_clone ID, /reject_clone ID, /clones, /revoke_clone ID, /clone_allow_file ID, /clone_block_file ID. "
         f"Configured download cap: {MAX_DOWNLOAD_MB} MB. Files above Telegram's hosted Bot API limit need a Local Bot API Server. "
         "Supported: CSV, TSV, JSON, JSONL, TXT, ZIP (safe text-file extraction). ZIP limits: 50 entries, 100 MB total extracted, 25 MB per file; nested archives are skipped."
     )
@@ -392,14 +394,35 @@ tg.add_handler(MessageHandler(filters.Document.ALL, handle_document))
 @app.on_event("startup")
 async def startup():
     await init_db()
+    async with pool.acquire() as c:
+        await c.execute("""
+        CREATE TABLE IF NOT EXISTS clone_bots(
+          id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL,
+          token_ciphertext TEXT NOT NULL, secret_ciphertext TEXT,
+          status TEXT NOT NULL CHECK(status IN ('pending','active','rejected','revoked')),
+          requested_by BIGINT NOT NULL, approved_by BIGINT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(), approved_at TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS clone_bots_status_idx ON clone_bots(status);
+        CREATE UNIQUE INDEX IF NOT EXISTS clone_bots_unique_live_username_idx
+          ON clone_bots(lower(username)) WHERE status IN ('pending','active');
+        ALTER TABLE ingested_files ADD COLUMN IF NOT EXISTS clone_public BOOLEAN NOT NULL DEFAULT FALSE;
+        """)
+    from clone_manager import register_clone_handlers, restore_active_clones
+    webhook_base = os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or ""
+    register_clone_handlers(tg, pool, ALLOWED_USER_IDS | OWNER_USER_IDS, OWNER_USER_IDS, webhook_base)
     await tg.initialize()
     await tg.start()
     webhook_base = os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL")
     if webhook_base:
         await tg.bot.set_webhook(webhook_base.rstrip("/") + "/telegram/webhook", secret_token=WEBHOOK_SECRET or None, allowed_updates=["message", "channel_post"])
+        from clone_manager import restore_active_clones
+        await restore_active_clones(pool, webhook_base, ALLOWED_USER_IDS | OWNER_USER_IDS, OWNER_USER_IDS)
 
 @app.on_event("shutdown")
 async def shutdown():
+    from clone_manager import stop_clones
+    await stop_clones()
     if tg.running:
         await tg.stop()
     await tg.shutdown()
@@ -415,4 +438,22 @@ async def webhook(request: Request):
     if WEBHOOK_SECRET and request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
         raise HTTPException(403, "invalid webhook secret")
     await tg.process_update(Update.de_json(await request.json(), tg.bot))
+    return JSONResponse({"ok": True})
+
+@app.post("/telegram/clones/{clone_id}/webhook")
+async def clone_webhook(clone_id: int, request: Request):
+    from clone_manager import process_clone_update, _RUNTIME
+    instance = _RUNTIME.get(clone_id)
+    if instance is None:
+        raise HTTPException(404, "clone is not active")
+    async with pool.acquire() as c:
+        row = await c.fetchrow("SELECT secret_ciphertext FROM clone_bots WHERE id=$1 AND status='active'", clone_id)
+    if not row or not row["secret_ciphertext"]:
+        raise HTTPException(404, "clone is not active")
+    from clone_manager import _decrypt
+    expected = _decrypt(row["secret_ciphertext"])
+    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != expected:
+        raise HTTPException(403, "invalid webhook secret")
+    if not await process_clone_update(clone_id, await request.json()):
+        raise HTTPException(404, "clone is not active")
     return JSONResponse({"ok": True})
