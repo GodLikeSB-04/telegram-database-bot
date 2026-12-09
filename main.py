@@ -271,6 +271,10 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 chat, user_id
             )
 
+        rows = await c.fetch("""SELECT f.file_name,r.row_no
+          FROM records r JOIN ingested_files f ON f.id=r.file_id
+          WHERE r.search_text @@ plainto_tsquery('simple',$1)
+          ORDER BY ts_rank(r.search_text,plainto_tsquery('simple',$1)) DESC LIMIT 8""", q)
         match_count = await c.fetchval("""SELECT count(*)
           FROM records r
           WHERE r.search_text @@ plainto_tsquery('simple',$1)""", q)
@@ -279,15 +283,22 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not match_count:
         await search_reply(update, context, "<b>🔎 SEARCH</b>\\n<blockquote>No matches found.</blockquote>Try different keywords.")
         return
-    await search_reply(
-        update, context,
-        "<b>🔎 SEARCH COMPLETE</b>\\n"
-        "<blockquote>"
-        f"✅ <b>Matching records:</b> <code>{match_count:,}</code>\\n"
-        "🔒 Record contents are not displayed in chat."
-        "</blockquote>"
-        "<i>Search summary only</i>"
-    )
+
+    lines = [
+        "<b>🔎 SEARCH RESULTS</b>",
+        f"<blockquote>✅ <b>{match_count:,} matching records</b></blockquote>",
+        "<b>Top matches</b>"
+    ]
+    for index, row in enumerate(rows, 1):
+        safe_file = html.escape(str(row["file_name"]))
+        lines.append(
+            f"\\n<b>{index}.</b> 📄 {safe_file}\\n"
+            f"   🧾 Row <code>{row['row_no']}</code>"
+        )
+    if match_count > len(rows):
+        lines.append(f"\\n<i>Showing top {len(rows)} matches.</i>")
+    lines.append("\\n<i>Record contents are hidden in search previews.</i>")
+    await search_reply(update, context, "\\n".join(lines)[:3900])
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
