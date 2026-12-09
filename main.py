@@ -67,6 +67,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("This chat is not authorized."); return
     await update.message.reply_text(
         "/start — status\n/search words — search indexed records\n/status — ingestion totals\n"
+        "/files [page] — browse saved file catalogue\n/file ID — view saved file details and indexed row count\n"
         "Group files are detected automatically when the bot can see group messages. "
         f"Configured download cap: {MAX_DOWNLOAD_MB} MB. Files above Telegram's hosted Bot API limit need a Local Bot API Server. "
         "Supported: CSV, TSV, JSON, JSONL, TXT. ZIP extraction is disabled."
@@ -79,6 +80,71 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         row = await c.fetchrow("SELECT count(*) files,coalesce(sum(bytes),0) bytes FROM ingested_files")
         count = await c.fetchval("SELECT count(*) FROM records")
     await update.message.reply_text(f"Stored files: {row['files']}\nStored bytes: {row['bytes']:,}\nIndexed records: {count:,}")
+
+async def files_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        await update.message.reply_text("This chat is not authorized."); return
+    page = 1
+    if context.args:
+        try:
+            page = max(1, min(int(context.args[0]), 100000))
+        except ValueError:
+            await update.message.reply_text("Use: /files or /files 2"); return
+    page_size = 8
+    offset = (page - 1) * page_size
+    async with pool.acquire() as c:
+        total = await c.fetchval("SELECT count(*) FROM ingested_files")
+        rows = await c.fetch("""
+            SELECT f.id, f.file_name, f.bytes, f.created_at, f.status,
+                   (SELECT count(*) FROM records r WHERE r.file_id=f.id) AS row_count
+            FROM ingested_files f
+            ORDER BY f.created_at DESC, f.id DESC
+            LIMIT $1 OFFSET $2
+        """, page_size, offset)
+    if not rows:
+        await update.message.reply_text("No saved files on this page. Use /files to see the catalogue.")
+        return
+    lines = [f"Saved files — page {page} · total {total}"]
+    for row in rows:
+        size_mb = row["bytes"] / (1024 * 1024)
+        lines.append(
+            f"\nID: {row['id']} · {row['status']}\n"
+            f"{row['file_name']}\n"
+            f"{size_mb:.2f} MB · indexed rows: {row['row_count']:,}\n"
+            f"Use /file {row['id']} for details"
+        )
+    if offset + len(rows) < total:
+        lines.append(f"\nNext page: /files {page + 1}")
+    await update.message.reply_text("\n".join(lines)[:3900])
+
+async def file_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        await update.message.reply_text("This chat is not authorized."); return
+    if not context.args or not context.args[0].isdigit():
+        await update.message.reply_text("Use: /file FILE_ID (get IDs from /files)")
+        return
+    file_id = int(context.args[0])
+    async with pool.acquire() as c:
+        row = await c.fetchrow("""
+            SELECT f.id, f.file_name, f.sha256, f.bytes, f.created_at, f.status,
+                   count(r.id) AS row_count
+            FROM ingested_files f
+            LEFT JOIN records r ON r.file_id=f.id
+            WHERE f.id=$1
+            GROUP BY f.id
+        """, file_id)
+    if not row:
+        await update.message.reply_text("No saved file found with that ID.")
+        return
+    await update.message.reply_text(
+        f"Saved file #{row['id']}\n"
+        f"Name: {row['file_name']}\n"
+        f"Size: {row['bytes']:,} bytes\n"
+        f"Indexed rows: {row['row_count']:,}\n"
+        f"Status: {row['status']}\n"
+        f"Saved: {row['created_at'].strftime('%Y-%m-%d %H:%M UTC')}\n"
+        f"SHA-256: {row['sha256'][:20]}…"
+    )
 
 async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
@@ -192,6 +258,8 @@ tg.add_handler(CommandHandler("id", chat_id))
 tg.add_handler(CommandHandler("start", start))
 tg.add_handler(CommandHandler("help", help_cmd))
 tg.add_handler(CommandHandler("status", status))
+tg.add_handler(CommandHandler("files", files_cmd))
+tg.add_handler(CommandHandler("file", file_cmd))
 tg.add_handler(CommandHandler("search", search_cmd))
 tg.add_handler(MessageHandler(filters.Document.ALL, handle_document))
 
