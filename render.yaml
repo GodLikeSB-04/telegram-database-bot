@@ -17,6 +17,8 @@ services:
           property: connectionString
       - key: WEBHOOK_SECRET
         generateValue: true
+      - key: CLONE_TOKEN_ENCRYPTION_KEY
+        sync: false
       - key: DATA_DIR
         value: /tmp/bot-data
 databases:
