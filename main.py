@@ -18,6 +18,7 @@ DATA_DIR=Path(os.getenv("DATA_DIR","/var/data"))
 DATA_DIR.mkdir(parents=True,exist_ok=True)
 MAX_DOWNLOAD=int(os.getenv("MAX_TELEGRAM_DOWNLOAD_MB","19"))*1024*1024
 ALLOWED_CHAT_IDS={int(x.strip()) for x in os.getenv("ALLOWED_CHAT_IDS","").split(",") if x.strip()}
+ALLOWED_USER_IDS={int(x.strip()) for x in os.getenv("ALLOWED_USER_IDS","").split(",") if x.strip()}
 app=FastAPI(title="Telegram Database Assistant",version="0.1.0")
 tg=Application.builder().token(TOKEN).build()
 pool=None
@@ -39,7 +40,9 @@ async def init_db():
         """)
 
 def allowed(update:Update):
-    return bool(ALLOWED_CHAT_IDS) and update.effective_chat and update.effective_chat.id in ALLOWED_CHAT_IDS
+    return (bool(ALLOWED_CHAT_IDS) and bool(ALLOWED_USER_IDS)
+            and update.effective_chat and update.effective_chat.id in ALLOWED_CHAT_IDS
+            and update.effective_user and update.effective_user.id in ALLOWED_USER_IDS)
 
 async def chat_id(update:Update, context:ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"Chat ID: {update.effective_chat.id}. Add this ID to ALLOWED_CHAT_IDS in Render to authorize this chat.")
