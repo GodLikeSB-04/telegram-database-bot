@@ -231,10 +231,39 @@ async def revoke_clone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.effective_message.reply_text(f"Clone #{clone_id} (@{row['username']}) revoked.")
 
 
+def _is_public_clone_request(update: Update) -> bool:
+    # Clones are public-facing: any Telegram user may use them in a DM or group.
+    # Keep this separate from the primary bot's chat/user allowlist.
+    return bool(
+        update
+        and update.effective_chat
+        and update.effective_user
+        and update.effective_message
+    )
+
+
+async def clone_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_public_clone_request(update):
+        return
+    await update.effective_message.reply_text(
+        "Public database search bot online. Use /search your query. "
+        "Search is limited to datasets explicitly approved by the owner for public, non-sensitive sharing."
+    )
+
+
+async def clone_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_public_clone_request(update):
+        return
+    await update.effective_message.reply_text(
+        "/start — bot status\\n"
+        "/search words — search owner-approved public datasets\\n"
+        "Available in private chats and groups. Private or unapproved datasets are not searchable."
+    )
+
+
 async def clone_search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from main import allowed, search_reply, OWNER_USER_IDS, pool as shared_pool
-    if not allowed(update):
-        await update.effective_message.reply_text("This chat is not authorized.")
+    from main import search_reply, OWNER_USER_IDS, pool as shared_pool
+    if not _is_public_clone_request(update):
         return
     schedule = context.application.create_task
     from main import delete_message_later
@@ -308,10 +337,9 @@ async def clone_block_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 def _build_clone(token: str, pool: Any, admin_ids: set[int], owner_ids: set[int]) -> Application:
-    from main import start, help_cmd
     instance = Application.builder().token(token).build()
-    instance.add_handler(CommandHandler("start", start))
-    instance.add_handler(CommandHandler("help", help_cmd))
+    instance.add_handler(CommandHandler("start", clone_start))
+    instance.add_handler(CommandHandler("help", clone_help))
     instance.add_handler(CommandHandler("search", clone_search_cmd))
     instance.bot_data["clone_pool"] = pool
     instance.bot_data["clone_admin_ids"] = admin_ids
