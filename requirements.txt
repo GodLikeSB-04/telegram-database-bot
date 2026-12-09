@@ -3,3 +3,4 @@ uvicorn[standard]==0.34.2
 python-telegram-bot==21.11.1
 asyncpg==0.30.0
 ijson==3.4.0
+cryptography==44.0.2
