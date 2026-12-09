@@ -276,7 +276,7 @@ async def clone_search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     await search_reply(
         update, context,
-        "\\n\\n".join(f"File: {r['file_name']} · row {r['row_no']}\\n{r['snippet']}" for r in rows)[:3900],
+        "\n\n".join(f"File: {r['file_name']} · row {r['row_no']}\n{r['snippet']}" for r in rows)[:3900],
     )
 
 
