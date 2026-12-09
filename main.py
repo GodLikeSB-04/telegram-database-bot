@@ -185,7 +185,7 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not rows:
         await update.message.reply_text("No matches found. Try different keywords."); return
-    await update.message.reply_text("\\n\\n".join(f"File: {r['file_name']} · row {r['row_no']}\\n{r['snippet']}" for r in rows)[:3900])
+    await update.message.reply_text("\n\n".join(f"File: {r['file_name']} · row {r['row_no']}\n{r['snippet']}" for r in rows)[:3900])
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
