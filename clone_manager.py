@@ -351,6 +351,10 @@ async def activate_clone(
         )
     except Exception:
         _RUNTIME.pop(clone_id, None)
+        try:
+            await instance.bot.delete_webhook()
+        except Exception:
+            pass
         async with pool.acquire() as conn:
             await conn.execute(
                 """UPDATE clone_bots SET status='pending',approved_by=NULL,approved_at=NULL,secret_ciphertext=NULL
@@ -370,6 +374,7 @@ async def restore_active_clones(pool: Any, webhook_base: str, admin_ids: set[int
     async with pool.acquire() as conn:
         rows = await conn.fetch("SELECT id,username,token_ciphertext,secret_ciphertext FROM clone_bots WHERE status='active' ORDER BY id")
     for row in rows:
+        instance = None
         try:
             token = _decrypt(row["token_ciphertext"])
             instance = _build_clone(token, pool, admin_ids, owner_ids)
@@ -387,9 +392,9 @@ async def restore_active_clones(pool: Any, webhook_base: str, admin_ids: set[int
             _RUNTIME[row["id"]] = instance
         except Exception as exc:
             try:
-                if "instance" in locals() and instance.running:
+                if instance is not None and instance.running:
                     await instance.stop()
-                if "instance" in locals():
+                if instance is not None:
                     await instance.shutdown()
             except Exception:
                 pass
