@@ -6,7 +6,6 @@ remain on the primary bot. Access continues to use the existing chat/user allowl
 import hashlib
 import logging
 import os
-import secrets
 from typing import Any
 
 import asyncpg
@@ -46,7 +45,12 @@ def _secret_for(token_secret_cipher: str) -> str:
 
 
 def _is_owner(update: Update, owner_ids: set[int]) -> bool:
-    return bool(update.effective_user and update.effective_user.id in owner_ids)
+    return bool(
+        update.effective_chat
+        and update.effective_chat.type == "private"
+        and update.effective_user
+        and update.effective_user.id in owner_ids
+    )
 
 
 async def _private_admin(update: Update, admin_ids: set[int]) -> bool:
@@ -161,16 +165,11 @@ async def approve_clone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     try:
         await activate_clone(
             clone_id=clone_id,
-            username=row["username"],
             token=_decrypt(row["token_ciphertext"]),
             pool=context.application.bot_data["clone_pool"],
             webhook_base=context.application.bot_data["clone_webhook_base"],
+            approved_by=update.effective_user.id,
         )
-        async with context.application.bot_data["clone_pool"].acquire() as conn:
-            await conn.execute(
-                "UPDATE clone_bots SET status='active',approved_by=$2,approved_at=now() WHERE id=$1 AND status='pending'",
-                clone_id, update.effective_user.id,
-            )
         await update.effective_message.reply_text(f"Clone #{clone_id} (@{row['username']}) approved and activated.")
     except Exception as exc:
         log.error("Clone activation failed for id=%s: %s", clone_id, type(exc).__name__)
@@ -212,6 +211,14 @@ async def revoke_clone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.effective_message.reply_text("Use: /revoke_clone ID")
         return
     clone_id = int(context.args[0])
+    async with context.application.bot_data["clone_pool"].acquire() as conn:
+        row = await conn.fetchrow(
+            "UPDATE clone_bots SET status='revoked',token_ciphertext='',secret_ciphertext=NULL WHERE id=$1 AND status='active' RETURNING username",
+            clone_id,
+        )
+    if not row:
+        await update.effective_message.reply_text("No active clone found.")
+        return
     instance = _RUNTIME.pop(clone_id, None)
     if instance:
         try:
@@ -221,51 +228,135 @@ async def revoke_clone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if instance.running:
             await instance.stop()
         await instance.shutdown()
+    await update.effective_message.reply_text(f"Clone #{clone_id} (@{row['username']}) revoked.")
+
+
+async def clone_search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from main import allowed, search_reply, OWNER_USER_IDS, pool as shared_pool
+    if not allowed(update):
+        await update.effective_message.reply_text("This chat is not authorized.")
+        return
+    schedule = context.application.create_task
+    from main import delete_message_later
+    schedule(delete_message_later(context.bot, update.effective_chat.id, update.effective_message.message_id))
+    query = " ".join(context.args).strip()
+    if len(query) < 2:
+        await search_reply(update, context, "Use: /search your search words")
+        return
+    user_id = update.effective_user.id
+    chat = update.effective_chat.id
+    async with shared_pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1)", int(user_id))
+            await conn.execute("DELETE FROM search_audit WHERE created_at < now() - interval '30 days'")
+            if user_id not in OWNER_USER_IDS:
+                recent = await conn.fetchval(
+                    "SELECT count(*) FROM search_audit WHERE user_id=$1 AND created_at >= now() - interval '10 minutes'",
+                    user_id,
+                )
+                if recent >= 5:
+                    await search_reply(update, context, "Search limit reached: maximum 5 searches per 10 minutes.")
+                    return
+            audit_id = await conn.fetchval(
+                "INSERT INTO search_audit(chat_id,user_id) VALUES($1,$2) RETURNING id",
+                chat, user_id,
+            )
+        rows = await conn.fetch(
+            """SELECT f.file_name,r.row_no,left(r.content,900) snippet
+               FROM records r JOIN ingested_files f ON f.id=r.file_id
+               WHERE f.clone_public=TRUE
+                 AND r.search_text @@ plainto_tsquery('simple',$1)
+               ORDER BY ts_rank(r.search_text,plainto_tsquery('simple',$1)) DESC
+               LIMIT 8""",
+            query,
+        )
+        await conn.execute("UPDATE search_audit SET result_count=$1 WHERE id=$2", len(rows), audit_id)
+    if not rows:
+        await search_reply(update, context, "No matches in owner-approved public datasets.")
+        return
+    await search_reply(
+        update, context,
+        "\\n\\n".join(f"File: {r['file_name']} · row {r['row_no']}\\n{r['snippet']}" for r in rows)[:3900],
+    )
+
+
+async def set_clone_file_visibility(update: Update, context: ContextTypes.DEFAULT_TYPE, visible: bool) -> None:
+    if not _is_owner(update, context.application.bot_data["clone_owner_ids"]):
+        return
+    if not context.args or not context.args[0].isdigit():
+        command = "/clone_allow_file ID" if visible else "/clone_block_file ID"
+        await update.effective_message.reply_text(f"Use: {command}. Only approve files you own or are authorized to share and have verified contain public, non-sensitive data.")
+        return
+    file_id = int(context.args[0])
     async with context.application.bot_data["clone_pool"].acquire() as conn:
         result = await conn.execute(
-            "UPDATE clone_bots SET status='revoked',token_ciphertext='',secret_ciphertext=NULL WHERE id=$1 AND status='active'",
-            clone_id,
+            "UPDATE ingested_files SET clone_public=$2 WHERE id=$1",
+            file_id, visible,
         )
-    await update.effective_message.reply_text("Clone revoked." if result.endswith("1") else "No active clone found.")
+    await update.effective_message.reply_text(
+        f"File #{file_id} is now {'approved for clone search' if visible else 'blocked from clone search'}."
+        if result.endswith("1") else "No file found with that ID."
+    )
+
+
+async def clone_allow_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await set_clone_file_visibility(update, context, True)
+
+
+async def clone_block_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await set_clone_file_visibility(update, context, False)
 
 
 def _build_clone(token: str, pool: Any, admin_ids: set[int], owner_ids: set[int]) -> Application:
-    from main import search_cmd, start, help_cmd
+    from main import start, help_cmd
     instance = Application.builder().token(token).build()
     instance.add_handler(CommandHandler("start", start))
     instance.add_handler(CommandHandler("help", help_cmd))
-    instance.add_handler(CommandHandler("search", search_cmd))
+    instance.add_handler(CommandHandler("search", clone_search_cmd))
     instance.bot_data["clone_pool"] = pool
     instance.bot_data["clone_admin_ids"] = admin_ids
     instance.bot_data["clone_owner_ids"] = owner_ids
     return instance
 
 
-async def activate_clone(clone_id: int, username: str, token: str, pool: Any, webhook_base: str) -> None:
+async def activate_clone(
+    clone_id: int, token: str, pool: Any, webhook_base: str, approved_by: int
+) -> None:
     if not webhook_base:
         raise RuntimeError("WEBHOOK_URL or RENDER_EXTERNAL_URL is not configured.")
     instance = _build_clone(token, pool, set(), set())
     await instance.initialize()
     await instance.start()
-    async with pool.acquire() as conn:
-        stored = await conn.fetchval("SELECT token_ciphertext FROM clone_bots WHERE id=$1", clone_id)
-    if not stored:
-        raise RuntimeError("Clone request record is missing.")
-    secret = _secret_for(stored)
     try:
+        async with pool.acquire() as conn:
+            stored = await conn.fetchval("SELECT token_ciphertext FROM clone_bots WHERE id=$1 AND status='pending'", clone_id)
+        if not stored:
+            raise RuntimeError("Pending clone request no longer exists.")
+        secret = _secret_for(stored)
+        encrypted_secret = _encrypt(secret)
+        async with pool.acquire() as conn:
+            changed = await conn.fetchval(
+                """UPDATE clone_bots
+                   SET status='active',approved_by=$2,approved_at=now(),secret_ciphertext=$3
+                   WHERE id=$1 AND status='pending' RETURNING id""",
+                clone_id, approved_by, encrypted_secret,
+            )
+        if not changed:
+            raise RuntimeError("Clone request was already processed.")
+        _RUNTIME[clone_id] = instance
         await instance.bot.set_webhook(
             f"{webhook_base.rstrip('/')}/telegram/clones/{clone_id}/webhook",
             secret_token=secret,
             allowed_updates=["message"],
         )
-        encrypted_secret = _encrypt(secret)
+    except Exception:
+        _RUNTIME.pop(clone_id, None)
         async with pool.acquire() as conn:
             await conn.execute(
-                "UPDATE clone_bots SET secret_ciphertext=$2 WHERE id=$1",
-                clone_id, encrypted_secret,
+                """UPDATE clone_bots SET status='pending',approved_by=NULL,approved_at=NULL,secret_ciphertext=NULL
+                   WHERE id=$1 AND status='active'""",
+                clone_id,
             )
-        _RUNTIME[clone_id] = instance
-    except Exception:
         if instance.running:
             await instance.stop()
         await instance.shutdown()
@@ -304,11 +395,9 @@ async def process_clone_update(clone_id: int, payload: dict) -> bool:
 
 
 async def stop_clones() -> None:
+    # Keep Telegram webhooks registered across graceful restarts; startup restores
+    # each active bot's in-process Application before accepting updates.
     for clone_id, instance in list(_RUNTIME.items()):
-        try:
-            await instance.bot.delete_webhook()
-        except Exception:
-            pass
         if instance.running:
             await instance.stop()
         await instance.shutdown()
@@ -326,5 +415,7 @@ def register_clone_handlers(application: Application, pool: Any, admin_ids: set[
     application.add_handler(CommandHandler("reject_clone", reject_clone))
     application.add_handler(CommandHandler("clones", list_clones))
     application.add_handler(CommandHandler("revoke_clone", revoke_clone))
+    application.add_handler(CommandHandler("clone_allow_file", clone_allow_file))
+    application.add_handler(CommandHandler("clone_block_file", clone_block_file))
     from telegram.ext import MessageHandler, filters
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, capture_clone_token))
