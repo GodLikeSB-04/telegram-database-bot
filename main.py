@@ -1,4 +1,4 @@
-import os, json, logging, hashlib, tempfile, csv, asyncio
+import os, json, logging, hashlib, tempfile, csv, asyncio, zipfile
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
@@ -75,7 +75,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/files [page] — browse saved file catalogue\n/file ID — view saved file details and indexed row count\n"
         "Group files are detected automatically when the bot can see group messages. "
         f"Configured download cap: {MAX_DOWNLOAD_MB} MB. Files above Telegram's hosted Bot API limit need a Local Bot API Server. "
-        "Supported: CSV, TSV, JSON, JSONL, TXT. ZIP extraction is disabled."
+        "Supported: CSV, TSV, JSON, JSONL, TXT, ZIP (safe text-file extraction). ZIP limits: 50 entries, 100 MB total extracted, 25 MB per file; nested archives are skipped."
     )
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -246,7 +246,7 @@ def rows_from_file(path: Path):
     else:
         raise ValueError("Unsupported file type")
 
-async def index_path(path: Path, original_name: str, update: Update):
+async def index_path(path: Path, original_name: str, update: Update, max_records: int | None = None):
     # Hash in bounded chunks; never read a multi-GB file into memory.
     digest = sha256_file(path)
     target = DATA_DIR / (digest + Path(original_name).suffix.lower())
@@ -262,6 +262,8 @@ async def index_path(path: Path, original_name: str, update: Update):
           update.effective_chat.id, update.effective_user.id if update.effective_user else None)
         batch = []
         for i, record in enumerate(rows_from_file(target), 1):
+            if max_records is not None and i > max_records:
+                break
             batch.append((fid, i, record[:50000]))
             if len(batch) >= 500:
                 await c.executemany("INSERT INTO records(file_id,row_no,content) VALUES($1,$2,$3)", batch)
@@ -269,6 +271,80 @@ async def index_path(path: Path, original_name: str, update: Update):
         if batch:
             await c.executemany("INSERT INTO records(file_id,row_no,content) VALUES($1,$2,$3)", batch)
     await update.effective_message.reply_text(f"Saved and indexed: {original_name}\nSize: {target.stat().st_size:,} bytes\nSHA-256: {digest[:16]}…\nFile ID: {fid}")
+
+async def index_zip(path: Path, archive_name: str, update: Update):
+    """Extract only supported text datasets with strict archive-bomb/path safeguards."""
+    allowed_suffixes = {".csv", ".tsv", ".json", ".jsonl", ".txt"}
+    max_entries = 50
+    max_total_unpacked = 100 * 1024 * 1024
+    max_member_unpacked = 25 * 1024 * 1024
+    max_records_per_member = 100_000
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = [m for m in archive.infolist() if not m.is_dir()]
+            if len(members) > max_entries:
+                raise ValueError(f"ZIP contains more than {max_entries} files")
+            accepted = []
+            declared_total = 0
+            for member in members:
+                raw_name = member.filename.replace("\\", "/")
+                parts = raw_name.split("/")
+                mode = (member.external_attr >> 16) & 0o170000
+                if raw_name.startswith("/") or any(p == ".." for p in parts) or member.flag_bits & 0x1 or mode == 0o120000:
+                    continue
+                suffix = Path(raw_name).suffix.lower()
+                if suffix not in allowed_suffixes:
+                    continue
+                if member.file_size > max_member_unpacked:
+                    continue
+                if member.file_size and member.compress_size == 0:
+                    continue
+                if member.compress_size and member.file_size / member.compress_size > 100:
+                    continue
+                declared_total += member.file_size
+                if declared_total > max_total_unpacked:
+                    raise ValueError("ZIP expands beyond the 100 MB safety limit")
+                accepted.append(member)
+
+            if not accepted:
+                await update.effective_message.reply_text("ZIP received, but it contains no supported CSV/TSV/JSON/JSONL/TXT files.")
+                return
+            await update.effective_message.reply_text(f"ZIP contains {len(accepted)} supported text file(s). Extracting safely…")
+            completed = 0
+            actual_total = 0
+            for member in accepted:
+                safe_name = Path(member.filename.replace("\\", "/")).name
+                if not safe_name:
+                    continue
+                temp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=DATA_DIR, delete=False) as tmp:
+                        temp_path = Path(tmp.name)
+                        actual_member = 0
+                        with archive.open(member, "r") as source:
+                            while True:
+                                chunk = source.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                actual_member += len(chunk)
+                                actual_total += len(chunk)
+                                if actual_member > max_member_unpacked or actual_total > max_total_unpacked:
+                                    raise ValueError("ZIP exceeded its extraction safety limit")
+                                tmp.write(chunk)
+                    await index_path(temp_path, safe_name, update, max_records=max_records_per_member)
+                    completed += 1
+                except Exception as exc:
+                    if temp_path:
+                        temp_path.unlink(missing_ok=True)
+                    log.warning("Skipping ZIP member %s: %s", safe_name, type(exc).__name__)
+                    await update.effective_message.reply_text(f"Skipped {safe_name}: {type(exc).__name__}")
+            await update.effective_message.reply_text(f"ZIP processing finished. Successfully indexed {completed} file(s).")
+    except zipfile.BadZipFile:
+        await update.effective_message.reply_text("This ZIP file is invalid or damaged.")
+    except Exception as exc:
+        log.warning("ZIP processing rejected: %s", type(exc).__name__)
+        await update.effective_message.reply_text(f"ZIP processing stopped: {type(exc).__name__}.")
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed_chat(update):
@@ -284,8 +360,8 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     name = Path(doc.file_name or "upload.bin").name
     suffix = Path(name).suffix.lower()
-    if suffix not in {".csv", ".tsv", ".json", ".jsonl", ".txt"}:
-        await update.effective_message.reply_text("Supported formats: CSV, TSV, JSON, JSONL, TXT. ZIP extraction is disabled."); return
+    if suffix not in {".csv", ".tsv", ".json", ".jsonl", ".txt", ".zip"}:
+        await update.effective_message.reply_text("Supported formats: CSV, TSV, JSON, JSONL, TXT, ZIP (supported text files only)."); return
     await update.effective_message.reply_text(f"Received {name}. Downloading and indexing…")
     f = await doc.get_file()
     with tempfile.NamedTemporaryFile(dir=DATA_DIR, delete=False) as tmp:
@@ -293,7 +369,10 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         # python-telegram-bot streams the HTTP response to disk; it is not held in RAM.
         await f.download_to_drive(custom_path=str(temp), write_timeout=3600, read_timeout=3600, connect_timeout=30)
-        await index_path(temp, name, update)
+        if suffix == ".zip":
+            await index_zip(temp, name, update)
+        else:
+            await index_path(temp, name, update)
     except Exception as e:
         temp.unlink(missing_ok=True)
         log.exception("ingestion failed")
