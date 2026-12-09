@@ -82,7 +82,7 @@ def rows_from_file(path:Path):
 
 async def index_path(path:Path, original_name:str, update:Update):
     digest=hashlib.sha256(path.read_bytes()).hexdigest()
-    target=DATA_DIR/digest
+    target=DATA_DIR/(digest+Path(original_name).suffix.lower())
     if not target.exists(): path.replace(target)
     async with pool.acquire() as c:
         if await c.fetchval("SELECT id FROM ingested_files WHERE sha256=$1",digest):
