@@ -129,8 +129,9 @@ async def startup():
     await init_db()
     await tg.initialize()
     await tg.start()
-    if os.getenv("WEBHOOK_URL"):
-        await tg.bot.set_webhook(os.getenv("WEBHOOK_URL").rstrip("/")+"/telegram/webhook",secret_token=WEBHOOK_SECRET or None)
+    webhook_base=os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL")
+    if webhook_base:
+        await tg.bot.set_webhook(webhook_base.rstrip("/")+"/telegram/webhook",secret_token=WEBHOOK_SECRET or None)
 
 @app.on_event("shutdown")
 async def shutdown():
