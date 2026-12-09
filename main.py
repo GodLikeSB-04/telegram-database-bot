@@ -1,4 +1,4 @@
-import os, json, logging, hashlib, tempfile, csv, asyncio, zipfile
+import os, json, logging, hashlib, tempfile, csv, asyncio, zipfile, html
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
@@ -131,7 +131,17 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     async with pool.acquire() as c:
         row = await c.fetchrow("SELECT count(*) files,coalesce(sum(bytes),0) bytes FROM ingested_files")
         count = await c.fetchval("SELECT count(*) FROM records")
-    await update.effective_message.reply_text(f"Stored files: {row['files']}\nStored bytes: {row['bytes']:,}\nIndexed records: {count:,}")
+    size_mb = row["bytes"] / (1024 * 1024)
+    message = (
+        "<b>📊 DATABASE OVERVIEW</b>\n"
+        "<blockquote>"
+        f"📁 <b>Stored files</b>   <code>{row['files']:,}</code>\n"
+        f"💾 <b>Storage used</b>   <code>{size_mb:,.2f} MB</code>\n"
+        f"🧾 <b>Indexed rows</b>   <code>{count:,}</code>"
+        "</blockquote>"
+        "<i>Database status: operational</i>"
+    )
+    await update.effective_message.reply_text(message, parse_mode="HTML")
 
 async def files_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
@@ -156,18 +166,27 @@ async def files_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not rows:
         await update.effective_message.reply_text("No saved files on this page. Use /files to see the catalogue.")
         return
-    lines = [f"Saved files — page {page} · total {total}"]
+    lines = [
+        f"<b>🗂 SAVED FILES</b>  <i>Page {page}</i>",
+        f"<i>{total:,} file(s) in catalogue</i>",
+        ""
+    ]
     for row in rows:
         size_mb = row["bytes"] / (1024 * 1024)
+        safe_name = html.escape(str(row["file_name"]))
+        safe_status = html.escape(str(row["status"]))
         lines.append(
-            f"\nID: {row['id']} · {row['status']}\n"
-            f"{row['file_name']}\n"
-            f"{size_mb:.2f} MB · indexed rows: {row['row_count']:,}\n"
-            f"Use /file {row['id']} for details"
+            "<blockquote>"
+            f"<b>#{row['id']} · {safe_status}</b>\n"
+            f"📄 {safe_name}\n"
+            f"💾 <code>{size_mb:.2f} MB</code>  ·  "
+            f"🧾 <code>{row['row_count']:,} rows</code>\n"
+            f"↳ <code>/file {row['id']}</code>"
+            "</blockquote>"
         )
     if offset + len(rows) < total:
-        lines.append(f"\nNext page: /files {page + 1}")
-    await update.effective_message.reply_text("\n".join(lines)[:3900])
+        lines.append(f"➡️ Next page: <code>/files {page + 1}</code>")
+    await update.effective_message.reply_text("\n".join(lines)[:3900], parse_mode="HTML")
 
 async def file_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
@@ -188,14 +207,21 @@ async def file_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not row:
         await update.effective_message.reply_text("No saved file found with that ID.")
         return
+    safe_name = html.escape(str(row["file_name"]))
+    safe_status = html.escape(str(row["status"]))
+    size_mb = row["bytes"] / (1024 * 1024)
     await update.effective_message.reply_text(
-        f"Saved file #{row['id']}\n"
-        f"Name: {row['file_name']}\n"
-        f"Size: {row['bytes']:,} bytes\n"
-        f"Indexed rows: {row['row_count']:,}\n"
-        f"Status: {row['status']}\n"
-        f"Saved: {row['created_at'].strftime('%Y-%m-%d %H:%M UTC')}\n"
-        f"SHA-256: {row['sha256'][:20]}…"
+        "<b>📄 FILE DETAILS</b>\n"
+        "<blockquote>"
+        f"<b>File #{row['id']}</b>\n"
+        f"🗃 <b>Name:</b> {safe_name}\n"
+        f"💾 <b>Size:</b> <code>{size_mb:.2f} MB</code>\n"
+        f"🧾 <b>Indexed rows:</b> <code>{row['row_count']:,}</code>\n"
+        f"⚙️ <b>Status:</b> {safe_status}\n"
+        f"🕒 <b>Saved:</b> <code>{row['created_at'].strftime('%Y-%m-%d %H:%M UTC')}</code>\n"
+        f"🔐 <b>SHA-256:</b> <code>{row['sha256'][:20]}…</code>"
+        "</blockquote>",
+        parse_mode="HTML"
     )
 
 async def delete_message_later(bot, chat_id: int, message_id: int):
@@ -245,15 +271,23 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 chat, user_id
             )
 
-        rows = await c.fetch("""SELECT f.file_name,r.row_no,left(r.content,900) snippet
-          FROM records r JOIN ingested_files f ON f.id=r.file_id
-          WHERE r.search_text @@ plainto_tsquery('simple',$1)
-          ORDER BY ts_rank(r.search_text,plainto_tsquery('simple',$1)) DESC LIMIT 8""", q)
-        await c.execute("UPDATE search_audit SET result_count=$1 WHERE id=$2", len(rows), audit_id)
+        match_count = await c.fetchval("""SELECT count(*)
+          FROM records r
+          WHERE r.search_text @@ plainto_tsquery('simple',$1)""", q)
+        await c.execute("UPDATE search_audit SET result_count=$1 WHERE id=$2", match_count, audit_id)
 
-    if not rows:
-        await search_reply(update, context, "No matches found. Try different keywords."); return
-    await search_reply(update, context, "\\n\\n".join(f"File: {r['file_name']} · row {r['row_no']}\\n{r['snippet']}" for r in rows)[:3900])
+    if not match_count:
+        await search_reply(update, context, "<b>🔎 SEARCH</b>\\n<blockquote>No matches found.</blockquote>Try different keywords.")
+        return
+    await search_reply(
+        update, context,
+        "<b>🔎 SEARCH COMPLETE</b>\\n"
+        "<blockquote>"
+        f"✅ <b>Matching records:</b> <code>{match_count:,}</code>\\n"
+        "🔒 Record contents are not displayed in chat."
+        "</blockquote>"
+        "<i>Search summary only</i>"
+    )
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
